@@ -1,36 +1,38 @@
-// require("dotenv").config();
+require("dotenv").config();
 const { Client } = require("pg");
 const nodemailer = require("nodemailer");
+const { getRandomTemplate } = require("./templates");
 
-// const { SESClient, SendEmailCommand } = require("@aws-sdk/client-ses");
-
-// DB connection
+// Database client
 const db = new Client({
-  host: "database-1.csfuauqwwzmo.us-east-1.rds.amazonaws.com",
-  port: 5432,
-  user: "postgres",
-  password: "Houseful3$",
-  database: "postgres",
-  ssl: { rejectUnauthorized: false }, // RDS usually requires SSL
+  host: process.env.DB_HOST,
+  port: process.env.DB_PORT,
+  user: process.env.DB_USER,
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME,
+  ssl: { rejectUnauthorized: false },
 });
 
-const transporter = nodemailer.createTransport({
-  service: "gmail", // or use host, port, secure for custom SMTP
-  auth: {
-    user: "vishalnsindhi@gmail.com", // your email
-    pass: "sseu zawa dofj wybe", // Gmail App Password (not your normal password)
-  },
-});
+(async () => {
+  await db.connect(); // connect ONCE
+})();
 
-// SES client
-// const ses = new SESClient({ region: process.env.REGION });
+// Multiple Gmail accounts
+const mailAccounts = [
+  { user: process.env.Gmail_1, pass: process.env.Gmail_1_Password },
+  { user: process.env.Gmail_2, pass: process.env.Gmail_2_Password },
+  { user: process.env.Gmail_3, pass: process.env.Gmail_3_Password },
+  { user: process.env.Gmail_4, pass: process.env.Gmail_4_Password },
+];
 
-async function main() {
+// Helper: Pick random account
+function getRandomAccount() {
+  return mailAccounts[Math.floor(Math.random() * mailAccounts.length)];
+}
+
+async function runMailer() {
   try {
-    await db.connect();
-    console.log("db connected succesfully");
-
-    // 1. fetch one row (pending)
+    // pick a pending prospect
     const res = await db.query(
       "SELECT * FROM outreach WHERE status='pending' LIMIT 1"
     );
@@ -43,23 +45,46 @@ async function main() {
     const prospect = res.rows[0];
     console.log("Picked prospect:", prospect);
 
-  let info = await transporter.sendMail({
-    from: '"Test Mailer" vishalnsindhi@gmail.com', 
-    to: prospect.email,               
-    subject: "Hello from Node.js",
-    text: "This is a test email sent using Nodemailer!",
-  });
+    // pick random email account
+    const account = getRandomAccount();
+    console.log("Using account:", account.user);
 
-    // 3. update status
+    const transporter = nodemailer.createTransport({
+      service: process.env.NODE_MAILER_SERVICE,
+      auth: {
+        user: account.user,
+        pass: account.pass,
+      },
+    });
+
+    // pick random subject & body
+    const { subject, body } = getRandomTemplate();
+    const personalizedBody = body.replace("{{name}}", prospect.name || "there");
+
+    // send mail
+    await transporter.sendMail({
+      from: `"Vishal | Backend Engineer" <${account.user}>`,
+      to: prospect.email,
+      subject,
+      text: personalizedBody,
+    });
+
+    // update status
     await db.query("UPDATE outreach SET status='sent' WHERE id=$1", [
       prospect.id,
     ]);
-    console.log("Updated status for id:", prospect.id);
+    console.log("✅ Updated status for id:", prospect.id);
   } catch (err) {
-    console.error("Error:", err);
-  } finally {
-    await db.end();
+    console.error("❌ Error:", err);
   }
 }
 
-main();
+// Sequential loop (avoids overlap)
+async function startMailer() {
+  while (true) {
+    await runMailer();
+    await new Promise((resolve) => setTimeout(resolve, 10 * 1000)); // wait 10s
+  }
+}
+
+startMailer();
